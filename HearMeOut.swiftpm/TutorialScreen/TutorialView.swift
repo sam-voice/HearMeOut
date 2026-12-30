@@ -124,7 +124,9 @@ struct TutorialView: View {
                 iconName: "book.closed.fill",
                 tint: .yellow,
                 steps: [
-                    "Read aloud in your natural voice.",
+                    "Read the passage aloud in your natural voice.",
+                    "Words light up as you read them; skipped words turn orange.",
+                    "Keep your eyes on the text. The camera checks your gaze on-device.",
                 ],
                 buttonTitle: "Start reading practice"
             )

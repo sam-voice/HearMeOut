@@ -22,7 +22,13 @@ public actor SpeechRecognizer: Observable {
         }
     }
 
-    @MainActor public var transcript: String = ""
+    @MainActor public var transcript: String = "" {
+        didSet { onTranscriptChange?(transcript) }
+    }
+
+    /// Called on the main actor whenever `transcript` changes. This actor
+    /// isn't `@Observable`, so views use this to follow the transcript live.
+    @MainActor public var onTranscriptChange: ((String) -> Void)?
 
     private var audioEngine: AVAudioEngine?
     private var request: SFSpeechAudioBufferRecognitionRequest?

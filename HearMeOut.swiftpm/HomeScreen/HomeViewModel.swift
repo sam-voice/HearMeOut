@@ -32,4 +32,5 @@ struct HomeState: Equatable {
             action: HomeAction.reading
         ),
     ]
+    
 }

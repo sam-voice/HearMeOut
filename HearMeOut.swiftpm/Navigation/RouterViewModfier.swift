@@ -14,9 +14,9 @@ struct RouterViewModfier: ViewModifier {
             case let .tutorial(type):
                 TutorialView(type: type)
             case .interviewMode:
-                ContentView()
+                InterviewModeView()
             case .readingMode:
-                TranscriberView()
+                ReadingModeView()
             case let .result(string):
                 VStack {}
             }
