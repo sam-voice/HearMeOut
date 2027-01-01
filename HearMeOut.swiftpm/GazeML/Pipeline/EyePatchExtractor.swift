@@ -7,9 +7,8 @@ import Vision
 
 /// One eye, cropped and normalized the same way the training data was.
 ///
-/// Both classifiers (the bundled MPIIGaze model and the personal model) are
-/// trained on a single canonical eye orientation: the eye that appears on the
-/// image's left. The other eye is flipped horizontally to match, so
+/// The classifier only ever sees one canonical eye orientation: the eye on
+/// the image's left. The other eye is flipped horizontally to match, so
 /// `isFlipped` tells the caller to mirror that eye's left/right answer back.
 struct EyePatch: Sendable {
     let image: CGImage
@@ -19,18 +18,16 @@ struct EyePatch: Sendable {
 /// What Vision found on the face in one frame.
 struct FaceMeasurement: Sendable {
     let eyes: [EyePatch]
-    /// Head rotation in degrees, Vision's sign convention.
+    /// Head turn in degrees, Vision's sign convention.
     let headYaw: Double
-    let headPitch: Double
 }
 
 /// Finds the primary face with Vision and cuts out an upright eye patch for
-/// each eye. This replaces the old hand-written pupil-offset geometry: we no
-/// longer measure gaze ourselves, we only prepare the image a Core ML model
-/// classifies.
+/// each eye. We no longer measure gaze ourselves, we only prepare the image a
+/// Core ML model classifies.
 struct EyePatchExtractor: Sendable {
-    /// Matches MPIIGaze's normalized eye images (60×36), so the bundled model
-    /// sees the same framing at runtime as during training.
+    /// Matches MPIIGaze's normalized eye images (60×36), so offline-trained
+    /// models see the same framing as the on-device ones.
     static let patchSize = CGSize(width: 60, height: 36)
 
     /// Patch width relative to the corner-to-corner eye width. MPIIGaze's
@@ -77,8 +74,7 @@ struct EyePatchExtractor: Sendable {
 
         return FaceMeasurement(
             eyes: patches,
-            headYaw: face.yaw.converted(to: .degrees).value,
-            headPitch: face.pitch.converted(to: .degrees).value
+            headYaw: face.yaw.converted(to: .degrees).value
         )
     }
 

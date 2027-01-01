@@ -22,14 +22,9 @@ struct GazeTrainingSample: Sendable {
 /// Trains a personal gaze classifier on-device with Create ML Components:
 /// Apple's ImageFeaturePrint (built into the OS, so it adds nothing to the
 /// app size) followed by a logistic-regression classifier on the user's own
-/// eye patches. Exported as a regular Core ML model, so it runs through the
-/// same `GazeClassifier` as the bundled model.
+/// eye patches. Exported as a regular Core ML model that `GazeClassifier`
+/// loads like any other.
 enum PersonalGazeTrainer {
-    struct Report: Sendable {
-        let validationAccuracy: Double
-        let sampleCount: Int
-    }
-
     enum TrainingError: LocalizedError {
         case notEnoughSamples
         case missingZones([GazeZone])
@@ -46,7 +41,8 @@ enum PersonalGazeTrainer {
 
     static let minimumSamplesPerZone = 8
 
-    static func train(on samples: [GazeTrainingSample]) async throws -> Report {
+    /// Returns the share of held-out eye patches the new model got right.
+    static func train(on samples: [GazeTrainingSample]) async throws -> Double {
         let counts = Dictionary(grouping: samples, by: \.zone).mapValues(\.count)
         let missing = GazeZone.allCases.filter { (counts[$0] ?? 0) < minimumSamplesPerZone }
         guard missing.isEmpty else { throw TrainingError.missingZones(missing) }
@@ -71,7 +67,7 @@ enum PersonalGazeTrainer {
         let accuracy = validation.isEmpty ? 0 : Double(correct) / Double(validation.count)
 
         try await persist(model)
-        return Report(validationAccuracy: accuracy, sampleCount: samples.count)
+        return accuracy
     }
 
     /// Export → compile → move into Application Support, replacing any

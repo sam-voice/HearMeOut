@@ -1,33 +1,31 @@
-//  HearMeOut — Core ML gaze pipeline
+//  HearMeOut — gaze personalization
 //
 
 import SwiftUI
 
-/// Full-screen "Tune to my eyes" flow. Present it over a screen that already
-/// has a running `GazeSession`.
-struct PersonalizationView: View {
-    let session: GazeSession
+/// Full-screen "Tune to my eyes" flow. Present it over a screen whose
+/// `GazeSession` is already running.
+struct PersonalizationView<ViewModel: PersonalizationViewModelProtocol>: View {
+    @StateObject var viewModel: ViewModel
     var onFinish: () -> Void
-
-    @State private var flow = PersonalizationFlow()
 
     var body: some View {
         ZStack {
             Color(hex: "#101B3A").ignoresSafeArea()
 
-            switch flow.phase {
+            switch viewModel.state.phase {
             case .intro:
                 card(
                     icon: "eye",
                     title: "Tune to your eyes",
-                    message: "HearMeOut learns how your eyes look when you're looking at the screen and when you look away. Follow the dot, then look past each edge of your device when asked. It takes about 20 seconds and stays on this device.",
+                    message: "Follow the dot, then look where each arrow points. Hold each one until it buzzes.\n\nAbout 25 seconds, all on this device.",
                     buttonTitle: "Start"
                 ) {
-                    flow.start(using: session)
+                    viewModel.send(.start)
                 }
 
             case let .collecting(index, isRecording):
-                collectingView(step: flow.steps[index], isRecording: isRecording)
+                collectingView(step: viewModel.steps[index], stepIndex: index, isRecording: isRecording)
 
             case .training:
                 VStack(spacing: 16) {
@@ -50,13 +48,13 @@ struct PersonalizationView: View {
 
             case let .failed(message):
                 card(icon: "exclamationmark.triangle.fill", title: "Let's try again", message: message, buttonTitle: "Retry") {
-                    flow.start(using: session)
+                    viewModel.send(.start)
                 }
             }
         }
         .overlay(alignment: .topTrailing) {
             Button("Close", systemImage: "xmark") {
-                flow.cancel(using: session)
+                viewModel.send(.cancel)
                 onFinish()
             }
             .labelStyle(.iconOnly)
@@ -66,14 +64,12 @@ struct PersonalizationView: View {
             .glassEffect(.clear, in: .circle)
             .padding()
         }
-        .sensoryFeedback(.success, trigger: flow.stepChangeCount)
-        .onDisappear {
-            flow.cancel(using: session)
-        }
+        .sensoryFeedback(.success, trigger: viewModel.state.stepChangeCount)
+        .onDisappear { viewModel.send(.cancel) }
     }
 
     @ViewBuilder
-    private func collectingView(step: PersonalizationFlow.Step, isRecording: Bool) -> some View {
+    private func collectingView(step: PersonalizationStep, stepIndex: Int, isRecording: Bool) -> some View {
         GeometryReader { proxy in
             ZStack {
                 if let dot = step.dot {
@@ -92,18 +88,35 @@ struct PersonalizationView: View {
                         .padding(32)
                 }
 
-                Text(step.instruction)
-                    .font(.headline)
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(.white)
-                    .padding()
-                    .glassEffect(.clear, in: .rect(cornerRadius: 16))
+                instructions(step: step, stepIndex: stepIndex, isRecording: isRecording)
                     .frame(maxHeight: .infinity, alignment: step.dot == nil ? .center : .bottom)
                     .padding(.bottom, 80)
                     .padding(.horizontal, 24)
             }
         }
         .ignoresSafeArea()
+    }
+
+    /// Step counter, the one-line instruction, and whether to move or hold.
+    private func instructions(step: PersonalizationStep, stepIndex: Int, isRecording: Bool) -> some View {
+        VStack(spacing: 6) {
+            Text("Step \(stepIndex + 1) of \(viewModel.steps.count)")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.7))
+
+            Text(step.instruction)
+                .font(.title3.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.white)
+
+            Label(isRecording ? "Hold still" : "Get ready", systemImage: isRecording ? "record.circle" : "hourglass")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(isRecording ? .green : .white.opacity(0.7))
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .padding(20)
+        .glassEffect(.clear, in: .rect(cornerRadius: 20))
+        .animation(.easeInOut(duration: 0.2), value: isRecording)
     }
 
     private func card(icon: String, title: String, message: String, buttonTitle: String, action: @escaping () -> Void) -> some View {

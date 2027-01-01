@@ -16,8 +16,8 @@ struct GazeDistributionSmoother {
     /// Treat a longer gap (face lost, app paused) as a fresh start.
     var maxGap: TimeInterval = 1.0
 
-    private(set) var distribution: GazeDistribution = [:]
-    private(set) var zone: GazeZone?
+    private var distribution: GazeDistribution = [:]
+    private var zone: GazeZone?
     private var lastUpdate: TimeInterval?
 
     mutating func update(with sample: GazeDistribution, at timestamp: TimeInterval) -> (zone: GazeZone, confidence: Double)? {

@@ -108,25 +108,28 @@ struct TutorialView: View {
         case .interviewTutorial:
             Content(
                 title: "Interview practice",
-                description: "Practice answering prompts with calm, clear eye contact.",
+                description: "Answer a prompt for one minute, in front of an audience that grows as you go.",
                 iconName: "person.2.fill",
                 tint: .green,
                 steps: [
-                    "Look toward the camera as you answer naturally.",
-                    "Review your feedback and try again whenever you like.",
+                    "First, tune gaze tracking to your eyes. It takes about 25 seconds.",
+                    "Pick your audience and a prompt, then say how nervous you feel.",
+                    "Answer naturally. Glancing away to think is normal — we don't count it against you.",
+                    "Afterwards you get one thing to try next time.",
                 ],
                 buttonTitle: "Start interview practice"
             )
         case .readingTutorial:
             Content(
                 title: "Reading practice",
-                description: "Read aloud at a comfortable pace while staying engaged.",
+                description: "Read aloud and see your pace, pauses and filler words.",
                 iconName: "book.closed.fill",
                 tint: .yellow,
                 steps: [
                     "Read the passage aloud in your natural voice.",
                     "Words light up as you read them; skipped words turn orange.",
-                    "Keep your eyes on the text. The camera checks your gaze on-device.",
+                    "Watch the pace tile — 120–150 words a minute is easiest to follow.",
+                    "Your speech is recognized on-device. The camera stays off.",
                 ],
                 buttonTitle: "Start reading practice"
             )

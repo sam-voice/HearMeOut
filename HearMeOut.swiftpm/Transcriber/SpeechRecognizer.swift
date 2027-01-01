@@ -30,10 +30,18 @@ public actor SpeechRecognizer: Observable {
     /// isn't `@Observable`, so views use this to follow the transcript live.
     @MainActor public var onTranscriptChange: ((String) -> Void)?
 
+    /// Every recognized word with the time it was spoken. This is what makes
+    /// pace, pauses and filler rate measurable.
+    @MainActor var onSegmentsChange: (([SpeechSegment]) -> Void)?
+
+    /// Called when the microphone starts or stops hearing the user talk.
+    @MainActor var onVoiceActivityChange: ((Bool) -> Void)?
+
     private var audioEngine: AVAudioEngine?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private let recognizer: SFSpeechRecognizer?
+    private let voiceActivity = VoiceActivityDetector()
 
     /**
      Initializes a new speech recognizer. If this is the first time you've used the class, it
@@ -90,8 +98,14 @@ public actor SpeechRecognizer: Observable {
             return
         }
 
+        voiceActivity.reset()
         do {
-            let (audioEngine, request) = try Self.prepareEngine()
+            let (audioEngine, request) = try Self.prepareEngine(
+                onDevice: recognizer.supportsOnDeviceRecognition,
+                voiceActivity: voiceActivity
+            ) { [weak self] isSpeaking in
+                self?.report(isSpeaking: isSpeaking)
+            }
             self.audioEngine = audioEngine
             self.request = request
             task = recognizer.recognitionTask(with: request, resultHandler: { [weak self] result, error in
@@ -105,6 +119,8 @@ public actor SpeechRecognizer: Observable {
 
     /// Reset the speech recognizer.
     private func reset() {
+        voiceActivity.reset()
+        report(isSpeaking: false)
         task?.cancel()
         audioEngine?.stop()
         audioEngine = nil
@@ -112,11 +128,19 @@ public actor SpeechRecognizer: Observable {
         task = nil
     }
 
-    private static func prepareEngine() throws -> (AVAudioEngine, SFSpeechAudioBufferRecognitionRequest) {
+    private static func prepareEngine(
+        onDevice: Bool,
+        voiceActivity: VoiceActivityDetector,
+        onVoiceActivityChange: @escaping @Sendable (Bool) -> Void
+    ) throws -> (AVAudioEngine, SFSpeechAudioBufferRecognitionRequest) {
         let audioEngine = AVAudioEngine()
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
+        // Keep everything on the device where the locale's model allows it:
+        // no network round trip, and the app works with no connection.
+        request.requiresOnDeviceRecognition = onDevice
+        request.addsPunctuation = true
 
         let audioSession = AVAudioSession.sharedInstance()
         try audioSession.setCategory(.playAndRecord, mode: .measurement, options: .duckOthers)
@@ -126,6 +150,9 @@ public actor SpeechRecognizer: Observable {
         let recordingFormat = inputNode.outputFormat(forBus: 0)
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { (buffer: AVAudioPCMBuffer, _: AVAudioTime) in
             request.append(buffer)
+            if let isSpeaking = voiceActivity.update(with: buffer) {
+                onVoiceActivityChange(isSpeaking)
+            }
         }
         audioEngine.prepare()
         try audioEngine.start()
@@ -144,6 +171,18 @@ public actor SpeechRecognizer: Observable {
 
         if let result {
             transcribe(result.bestTranscription.formattedString)
+            let segments = result.bestTranscription.segments.map {
+                SpeechSegment(text: $0.substring, start: $0.timestamp, duration: $0.duration)
+            }
+            Task { @MainActor [segments] in
+                onSegmentsChange?(segments)
+            }
+        }
+    }
+
+    private nonisolated func report(isSpeaking: Bool) {
+        Task { @MainActor in
+            onVoiceActivityChange?(isSpeaking)
         }
     }
 
@@ -185,21 +224,3 @@ extension AVAudioSession {
         }
     }
 }
-
-// extension Recorder {
-//    func transcribeAudioToText() async throws {
-//        let transcriber = SpeechTranscriber(locale: .init(identifier: "en"), preset: .transcription)
-//        async let transcriptionFuture = try transcriber.results
-//            .reduce("") { str, result in str + result.text }
-//
-//        let analyzer = SpeechAnalyzer(modules: [transcriber])
-//        if let file, let lastSample = try await analyzer.analyzeSequence(from: file) {
-//            try await analyzer.finalizeAndFinish(through: lastSample)
-//        } else {
-//            await analyzer.cancelAndFinishNow()
-//        }
-//
-//        let text = try await transcriptionFuture
-//        finalizedTranscript = text
-//    }
-// }

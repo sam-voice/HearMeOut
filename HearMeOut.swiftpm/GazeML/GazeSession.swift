@@ -2,59 +2,43 @@
 //
 
 import CoreImage
-import Observation
+import Foundation
 import Synchronization
 
-/// The one object screens talk to for gaze tracking. Owns the camera and the
-/// Core ML pipeline and publishes a steady, UI-ready answer.
+/// Owns the camera and the Core ML pipeline, and publishes a steady,
+/// UI-ready `GazeState`. View models observe it through `onStateChange`.
 ///
-/// Used by Interview Mode (keep eye contact) and Reading Mode (keep your eyes
-/// on the text); both just read `status` and `eyesOnScreenRatio`.
+/// Nothing here draws: the camera feed is never shown to the user, it only
+/// feeds the classifier.
 @MainActor
-@Observable
 final class GazeSession {
-    enum Status: Equatable {
-        case idle
-        case starting
-        case cameraUnavailable(String)
-        /// Camera works but no model is available — run personalization.
-        case needsPersonalization
-        case noFace
-        case tracking(GazeZone, confidence: Double)
+    private(set) var state = GazeState() {
+        didSet {
+            guard state != oldValue else { return }
+            onStateChange?(state)
+        }
     }
 
-    private(set) var status: Status = .idle
-    private(set) var modelSource: GazeClassifier.Source?
+    /// Called on the main actor whenever `state` changes.
+    var onStateChange: (@MainActor (GazeState) -> Void)?
 
-    /// Time spent tracked, and the part of it spent looking at the screen.
-    private(set) var trackedSeconds: TimeInterval = 0
-    private(set) var onScreenSeconds: TimeInterval = 0
-
-    var eyesOnScreenRatio: Double {
-        trackedSeconds > 0 ? onScreenSeconds / trackedSeconds : 0
-    }
-
-    var isLookingAtScreen: Bool {
-        if case let .tracking(zone, _) = status { return zone.isOnScreen }
-        return false
-    }
-
-    let camera = CameraFeed()
-
+    private let camera = CameraFeed()
     private let engine = GazeEngine()
     private var smoother = GazeDistributionSmoother()
+    private var metrics = GazeMetricsAccumulator()
+    private var hasClassifier = false
     private var lastFrameTime: TimeInterval?
     /// Set while personalization is collecting eye patches.
     private var sampleCollector: ((FaceGazeResult) -> Void)?
 
     /// Classifying both eyes runs well under real time, but there's no need
-    /// to burn battery on every 30/60 fps frame.
+    /// to burn battery on every camera frame.
     private let minimumFrameInterval: TimeInterval = 1.0 / 15
     private let gate = FrameGate()
 
     func start() async {
-        guard status == .idle || isCameraError else { return }
-        status = .starting
+        guard state.status == .idle || isUnavailable else { return }
+        state.status = .starting
         await reloadClassifier()
 
         camera.onFrame = { [weak self, engine, gate, minimumFrameInterval] image, timestamp in
@@ -62,7 +46,7 @@ final class GazeSession {
             guard gate.tryEnter(at: timestamp, minimumInterval: minimumFrameInterval) else { return }
             let frame = SendableImage(image: image)
             Task {
-                let result = await engine.process(frame.image, timestamp: timestamp)
+                let result = await engine.process(frame.image)
                 gate.leave()
                 await self?.handle(result, timestamp: timestamp)
             }
@@ -70,13 +54,13 @@ final class GazeSession {
 
         do {
             try await camera.start()
-            if status == .starting {
-                status = modelSource == nil ? .needsPersonalization : .noFace
+            if state.status == .starting {
+                state.status = hasClassifier ? .noFace : .needsPersonalization
             }
         } catch CameraFeed.CameraError.notAuthorized {
-            status = .cameraUnavailable("Allow camera access in Settings to get eye-contact feedback.")
+            state.status = .unavailable("Allow camera access in Settings to get eye-contact feedback.")
         } catch {
-            status = .cameraUnavailable("The front camera isn't available.")
+            state.status = .unavailable("The front camera isn't available.")
         }
     }
 
@@ -85,29 +69,38 @@ final class GazeSession {
         camera.onFrame = nil
         sampleCollector = nil
         smoother.reset()
+        metrics.reset()
         lastFrameTime = nil
-        status = .idle
+        state = GazeState()
     }
 
     func resetStatistics() {
-        trackedSeconds = 0
-        onScreenSeconds = 0
+        metrics.reset()
+        state.metrics = metrics.metrics
+        state.isEngaged = metrics.isEngaged
     }
 
-    /// Picks up a newly trained personal model (or falls back to the bundled one).
+    /// Tells the session whether the microphone currently hears the user.
+    /// Gaze is scored against a different target band while speaking than
+    /// while listening, so this changes what "good" means.
+    func setSpeaking(_ isSpeaking: Bool) {
+        state.isSpeaking = isSpeaking
+    }
+
+    /// Picks up a newly trained personal model.
     func reloadClassifier() async {
-        let classifier = GazeModelStore.loadBestClassifier()
-        modelSource = classifier?.source
+        let classifier = GazeModelStore.loadClassifier()
+        hasClassifier = classifier != nil
         await engine.setClassifier(classifier)
         smoother.reset()
-        if classifier == nil, status != .idle, !isCameraError {
-            status = .needsPersonalization
+        if !hasClassifier, state.status != .idle, !isUnavailable {
+            state.status = .needsPersonalization
         }
     }
 
     /// Routes every face result to `collector` until `stopCollecting()`.
-    /// Works even without a model, which is how the very first personal
-    /// model gets its training data.
+    /// Works without a model, which is how the first personal model gets
+    /// its training data.
     func startCollecting(_ collector: @escaping (FaceGazeResult) -> Void) {
         sampleCollector = collector
     }
@@ -116,35 +109,43 @@ final class GazeSession {
         sampleCollector = nil
     }
 
-    private var isCameraError: Bool {
-        if case .cameraUnavailable = status { return true }
+    private var isUnavailable: Bool {
+        if case .unavailable = state.status { return true }
         return false
     }
 
     private func handle(_ frame: GazeFrame, timestamp: TimeInterval) {
-        guard status != .idle else { return }
+        guard state.status != .idle else { return }
         defer { lastFrameTime = timestamp }
 
         switch frame {
         case .noFace:
             smoother.reset()
-            if modelSource != nil { status = .noFace }
+            metrics.faceLost()
+            state.isEngaged = false
+            if hasClassifier { state.status = .noFace }
 
         case let .face(result):
             sampleCollector?(result)
 
             guard let distribution = result.distribution else {
-                status = .needsPersonalization
+                state.status = .needsPersonalization
                 return
             }
             guard let smoothed = smoother.update(with: distribution, at: timestamp) else { return }
-            status = .tracking(smoothed.zone, confidence: smoothed.confidence)
+            state.status = .tracking(smoothed.zone, confidence: smoothed.confidence)
 
+            // Skip the gap after a dropped frame or a lost face: it says
+            // nothing about where the user was looking.
             if let lastFrameTime, timestamp > lastFrameTime, timestamp - lastFrameTime < 1 {
-                let elapsed = timestamp - lastFrameTime
-                trackedSeconds += elapsed
-                if smoothed.zone.isOnScreen { onScreenSeconds += elapsed }
+                metrics.add(
+                    zone: smoothed.zone,
+                    elapsed: timestamp - lastFrameTime,
+                    isSpeaking: state.isSpeaking
+                )
+                state.metrics = metrics.metrics
             }
+            state.isEngaged = metrics.isEngaged
         }
     }
 }

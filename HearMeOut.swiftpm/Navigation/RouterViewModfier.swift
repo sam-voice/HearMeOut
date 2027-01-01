@@ -9,16 +9,12 @@ struct RouterViewModfier: ViewModifier {
     private func routeView(for route: AppRoute) -> some View {
         Group {
             switch route {
-            case .home:
-                VStack {}
             case let .tutorial(type):
                 TutorialView(type: type)
             case .interviewMode:
-                InterviewModeView()
+                InterviewModeView(viewModel: InterviewViewModel())
             case .readingMode:
-                ReadingModeView()
-            case let .result(string):
-                VStack {}
+                ReadingModeView(viewModel: ReadingViewModel())
             }
         }
         .environment(router)

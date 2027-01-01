@@ -3,21 +3,14 @@
 
 import SwiftUI
 
-/// Read a passage aloud. Speech recognition follows along word by word while
-/// the Core ML gaze pipeline checks that your eyes stay on the text.
-struct ReadingModeView: View {
-    @State private var passage = ReadingPassage.all[0]
-    @State private var tracker = ReadingTracker(passage: ReadingPassage.all[0])
-    @State private var recognizer = SpeechRecognizer()
-    @State private var gaze = GazeSession()
-    @State private var isRecording = false
-    @State private var isPersonalizing = false
+/// Read a passage aloud: words light up as they're read, skipped words are
+/// flagged. Microphone only — no camera.
+struct ReadingModeView<ViewModel: ReadingViewModelProtocol>: View {
+    @StateObject var viewModel: ViewModel
 
     @Environment(\.dismiss) private var dismiss
 
-    private var gazePresentation: GazeStatusPresentation {
-        GazeStatusPresentation(status: gaze.status, onScreenMessage: "Eyes on the text")
-    }
+    private var state: ReadingState { viewModel.state }
 
     var body: some View {
         ZStack {
@@ -33,27 +26,20 @@ struct ReadingModeView: View {
             .frame(maxWidth: 640)
         }
         .navigationBarBackButtonHidden()
-        .task { await gaze.start() }
-        .onAppear {
-            recognizer.onTranscriptChange = { transcript in
-                tracker.update(transcript: transcript)
-            }
-        }
-        .onDisappear {
-            recognizer.onTranscriptChange = nil
-            recognizer.stopTranscribing()
-            gaze.stop()
-        }
-        .onChange(of: tracker.isFinished) { _, finished in
-            if finished, isRecording { toggleRecording() }
-        }
-        .onChange(of: gaze.status) { _, status in
-            if status == .needsPersonalization { isPersonalizing = true }
-        }
-        .fullScreenCover(isPresented: $isPersonalizing) {
-            PersonalizationView(session: gaze) {
-                isPersonalizing = false
-                gaze.resetStatistics()
+        .onAppear { viewModel.send(.appear) }
+        .onDisappear { viewModel.send(.disappear) }
+        .fullScreenCover(isPresented: .init(
+            get: { state.isShowingSummary },
+            set: { if !$0 { viewModel.send(.dismissSummary) } }
+        )) {
+            if let summary = state.summary {
+                SessionSummaryView(
+                    summary: summary,
+                    trends: state.trends,
+                    streak: state.streak,
+                    onRateAfter: { viewModel.send(.rateAfter($0)) },
+                    onDone: { viewModel.send(.dismissSummary) }
+                )
             }
         }
     }
@@ -65,33 +51,18 @@ struct ReadingModeView: View {
             circleButton("chevron.left", label: "Back") { dismiss() }
 
             Menu {
-                Picker("Passage", selection: $passage) {
-                    ForEach(ReadingPassage.all) { passage in
-                        Text(passage.title).tag(passage)
-                    }
+                ForEach(ReadingPassage.all) { passage in
+                    Button(passage.title) { viewModel.send(.selectPassage(passage)) }
                 }
             } label: {
-                Label(passage.title, systemImage: "book.closed.fill")
+                Label(state.passage.title, systemImage: "book.closed.fill")
                     .font(.headline)
                     .foregroundStyle(.white)
                     .lineLimit(1)
             }
-            .disabled(isRecording)
-            .onChange(of: passage) { _, newPassage in
-                tracker = ReadingTracker(passage: newPassage)
-                recognizer.resetTranscript()
-            }
+            .disabled(state.isRecording)
 
             Spacer()
-
-            // A small live preview so the user can see they're in frame.
-            CameraPreview(session: gaze.camera.session)
-                .frame(width: 56, height: 56)
-                .clipShape(.circle)
-                .overlay(Circle().strokeBorder(gazePresentation.color, lineWidth: 3))
-                .accessibilityHidden(true)
-
-            circleButton("eye", label: "Tune to my eyes") { isPersonalizing = true }
         }
     }
 
@@ -104,31 +75,19 @@ struct ReadingModeView: View {
                 .padding(24)
         }
         .glassEffect(.clear, in: .rect(cornerRadius: 28))
-        .overlay(alignment: .bottom) {
-            GazeStatusBadge(presentation: gazePresentation)
-                .padding(.bottom, 12)
-                .opacity(isRecording ? 1 : 0.85)
-        }
-        .overlay {
-            // Dim the page when the reader looks away mid-reading.
-            if isRecording, case let .tracking(zone, _) = gaze.status, !zone.isOnScreen {
-                RoundedRectangle(cornerRadius: 28)
-                    .strokeBorder(.red.opacity(0.8), lineWidth: 4)
-            }
-        }
     }
 
     /// The passage colored by reading progress.
     private var passageText: Text {
-        tracker.words.indices.reduce(Text("")) { text, index in
-            let word = Text(tracker.words[index] + " ")
+        state.tracker.words.indices.reduce(Text("")) { text, index in
+            let word = Text(state.tracker.words[index] + " ")
             let styled: Text
-            switch tracker.states[index] {
+            switch state.tracker.states[index] {
             case .read:
                 styled = word.foregroundStyle(.white)
             case .skipped:
                 styled = word.foregroundStyle(.orange).underline()
-            case .upcoming where index == tracker.currentIndex && isRecording:
+            case .upcoming where index == state.tracker.currentIndex && state.isRecording:
                 styled = word.foregroundStyle(.yellow).bold()
             case .upcoming:
                 styled = word.foregroundStyle(.white.opacity(0.5))
@@ -137,45 +96,62 @@ struct ReadingModeView: View {
         }
     }
 
+    /// Live figures while reading. Pace is here rather than only in the
+    /// summary because it's the one thing a reader can correct mid-passage.
     private var statistics: some View {
         HStack(spacing: 12) {
-            statTile(title: "Words read", value: "\(tracker.readCount)/\(tracker.words.count)")
-            statTile(title: "Accuracy", value: tracker.accuracy.formatted(.percent.precision(.fractionLength(0))))
-            statTile(title: "Eyes on text", value: gaze.trackedSeconds > 1
-                ? gaze.eyesOnScreenRatio.formatted(.percent.precision(.fractionLength(0)))
-                : "—")
+            statTile(title: "Words read", value: "\(state.tracker.readCount)/\(state.tracker.words.count)")
+            statTile(title: "Accuracy", value: state.tracker.accuracy.formatted(.percent.precision(.fractionLength(0))))
+            paceTile
         }
     }
 
+    private var paceTile: some View {
+        let wpm = state.speech.wordsPerMinute
+        let hasPace = state.speech.wordCount >= 5
+        return VStack(spacing: 4) {
+            Text(hasPace ? "\(Int(wpm.rounded()))" : "—")
+                .font(.title3.bold().monospacedDigit())
+            Text("Pace (wpm)")
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.7))
+            Text(hasPace ? paceNote : "target 120–150")
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.6))
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .glassEffect(
+            .clear.tint(hasPace ? paceColor.opacity(0.35) : .clear.opacity(0)),
+            in: .rect(cornerRadius: 18)
+        )
+    }
+
+    private var paceNote: String {
+        switch state.speech.paceVerdict {
+        case .tooSlow: "a little slow"
+        case .good: "good pace"
+        case .tooFast: "slow down"
+        }
+    }
+
+    private var paceColor: Color {
+        state.speech.paceVerdict == .good ? .green : .orange
+    }
+
     private var recordButton: some View {
-        Button(action: toggleRecording) {
+        Button { viewModel.send(.toggleRecording) } label: {
             Label(
-                isRecording ? "Stop reading" : (tracker.isFinished ? "Read again" : "Start reading"),
-                systemImage: isRecording ? "stop.circle.fill" : "mic.fill"
+                state.isRecording ? "Stop reading" : (state.tracker.isFinished ? "Read again" : "Start reading"),
+                systemImage: state.isRecording ? "stop.circle.fill" : "mic.fill"
             )
             .font(.headline)
             .foregroundStyle(.white)
             .frame(maxWidth: .infinity, minHeight: 58)
-            .glassEffect(.clear.tint((isRecording ? Color.red : .yellow).opacity(0.45)).interactive(), in: .capsule)
+            .glassEffect(.clear.tint((state.isRecording ? Color.red : .yellow).opacity(0.45)).interactive(), in: .capsule)
         }
         .buttonStyle(.plain)
-    }
-
-    // MARK: - Actions
-
-    private func toggleRecording() {
-        if isRecording {
-            recognizer.stopTranscribing()
-            isRecording = false
-        } else {
-            if tracker.isFinished || tracker.readCount > 0 {
-                tracker.reset()
-            }
-            recognizer.resetTranscript()
-            gaze.resetStatistics()
-            recognizer.startTranscribing()
-            isRecording = true
-        }
     }
 
     // MARK: - Helpers
@@ -211,4 +187,8 @@ struct ReadingModeView: View {
         )
         .ignoresSafeArea()
     }
+}
+
+#Preview {
+    ReadingModeView(viewModel: ReadingViewModel())
 }

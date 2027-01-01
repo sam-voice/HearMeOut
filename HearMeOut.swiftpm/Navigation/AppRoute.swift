@@ -1,16 +1,10 @@
 import Observation
 import SwiftUI
 
-enum AppRoute: Hashable, Identifiable {
-    case home
+enum AppRoute: Hashable {
     case tutorial(TutorialType)
     case interviewMode
     case readingMode
-    case result(String)
-
-    var id: Self {
-        self
-    }
 }
 
 @Observable
@@ -21,14 +15,6 @@ final class Router {
         path.append(AppRoute.tutorial(type))
     }
 
-    func navigateToInterviewMode() {
-        path.append(AppRoute.interviewMode)
-    }
-
-    func navigateToReadingMode() {
-        path.append(AppRoute.readingMode)
-    }
-
     func completeTutorial(_ type: TutorialType) {
         switch type {
         case .readingTutorial:
@@ -36,14 +22,6 @@ final class Router {
         case .interviewTutorial:
             path.append(AppRoute.interviewMode)
         }
-    }
-
-    func navigateToResult(score: String) {
-        path.append(AppRoute.result(score))
-    }
-
-    func popToRoot() {
-        path.removeLast(path.count)
     }
 }
 

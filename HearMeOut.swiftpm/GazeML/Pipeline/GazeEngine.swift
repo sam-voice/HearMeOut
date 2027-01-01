@@ -11,14 +11,11 @@ enum GazeFrame: Sendable {
 }
 
 struct FaceGazeResult: Sendable {
-    /// The eye patches the classifier saw. The personalization flow keeps
-    /// these as training images.
+    /// The eye patches the classifier saw. Personalization keeps these as
+    /// training images.
     let eyes: [EyePatch]
     /// Combined per-zone probability, or nil when no classifier is loaded yet.
     let distribution: GazeDistribution?
-    let headYaw: Double
-    let headPitch: Double
-    let timestamp: TimeInterval
 }
 
 /// Camera frame → Vision face landmarks → eye patches → Core ML → zone
@@ -36,7 +33,7 @@ actor GazeEngine {
         self.classifier = classifier
     }
 
-    func process(_ image: CIImage, timestamp: TimeInterval) async -> GazeFrame {
+    func process(_ image: CIImage) async -> GazeFrame {
         guard
             let measurement = try? await extractor.measure(image),
             !measurement.eyes.isEmpty
@@ -46,10 +43,7 @@ actor GazeEngine {
 
         return .face(FaceGazeResult(
             eyes: measurement.eyes,
-            distribution: await distribution(for: measurement),
-            headYaw: measurement.headYaw,
-            headPitch: measurement.headPitch,
-            timestamp: timestamp
+            distribution: await distribution(for: measurement)
         ))
     }
 

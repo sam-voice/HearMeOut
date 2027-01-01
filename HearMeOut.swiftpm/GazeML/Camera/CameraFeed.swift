@@ -5,7 +5,8 @@ import AVFoundation
 import CoreImage
 
 /// Front-camera capture. Delivers upright, mirrored (selfie) frames so the
-/// rest of the pipeline never has to think about sensor orientation.
+/// rest of the pipeline never has to think about sensor orientation. The
+/// frames are never displayed — they only feed the gaze classifier.
 ///
 /// `@unchecked Sendable`: `session` is only configured on `sessionQueue`, and
 /// frames arrive on `frameQueue`; AVFoundation itself is thread-safe for the
@@ -16,8 +17,7 @@ final class CameraFeed: NSObject, @unchecked Sendable {
         case unavailable
     }
 
-    let session = AVCaptureSession()
-
+    private let session = AVCaptureSession()
     private let sessionQueue = DispatchQueue(label: "HearMeOut.camera.session")
     private let frameQueue = DispatchQueue(label: "HearMeOut.camera.frames")
     private let output = AVCaptureVideoDataOutput()
